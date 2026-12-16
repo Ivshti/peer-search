@@ -60,7 +60,7 @@ module.exports = function peerSearch(sources, swarm, options)
 
 	var update = function() {
 		var len = swarm.queued;
-		if (swarm.paused && running) return self.pause(); // swarm is paused, no point
+		if (swarm.paused) return running ? self.pause() : undefined; // swarm is paused, no point
 		if (options.hasOwnProperty("min") && (len < options.min) && !running) return self.run();
 		if (options.hasOwnProperty("max") && (len > options.max) && running) return self.pause();
 	};
