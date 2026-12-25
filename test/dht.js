@@ -71,13 +71,12 @@ var tests = [
             dht.lookups.forEach(function(l) { if (!l.done) { l.done = true; l.cb(null, 0) } })
         }
         d.run()
-        f.tick(1500)
-        assert.strictEqual(dht.lookups.length, 1)
+        assert.strictEqual(dht.lookups.length, 1) // no start delay
         starve(f, d, 3600, finish)
         var starts = dht.lookups.map(function(l) { return l.at })
         // a lookup "finishes" at the next 30 s tick; the next one starts on the first run() after the gap
         var gaps = starts.slice(1).map(function(s, i) { return (s - starts[i]) / 1000 })
-        assert.deepStrictEqual(gaps.slice(0, 5), [91.5, 150, 270, 510, 930]) // the first includes the 1.5 s start delay
+        assert.deepStrictEqual(gaps.slice(0, 5), [90, 150, 270, 510, 930])
         assert.ok(dht.lookups.length <= 8, 'no more than ~8 lookups in the first hour, got ' + dht.lookups.length)
         d.close()
     }],

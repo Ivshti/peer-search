@@ -24,4 +24,5 @@ Without `peerId`/`port`, trackers are announced with the fixed id `0123456789012
 
 Trackers are re-announced at the interval the tracker returns (clamped to 60 s - 24 h), with exponential backoff on
 failures. While the swarm keeps asking for peers, each tracker gets a few early re-announces (1, 2, 4, 8, 16 min after
-the previous one) and the DHT is looked up again 1, 2, 4, 8 min after the previous lookup finished, then every 15 min.
+the previous one). The DHT lookup starts right away and runs again 1, 2, 4, 8 min after the previous lookup finished,
+then every 15 min.
