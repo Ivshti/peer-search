@@ -11,6 +11,9 @@ var DHT_K = 40;
 // finished, then every 15 min. (Before, `abort` was never cleared when a lookup finished, so a DHT
 // source looked up only once per run/pause cycle.)
 var DHT_RELOOKUP_LADDER = [60, 120, 240, 480, 900].map(function(s) { return s * 1000 });
+// The ladder starts over only after the swarm was satisfied (paused) this long, as for trackers, so quick
+// pause/run flapping can't turn re-lookups into a storm. (Before, the 1.5 s start delay was the only debounce.)
+var DHT_LADDER_RESET_AFTER = 5 * 60 * 1000;
 
 function DHT(infoHash)
 {
@@ -18,31 +21,49 @@ function DHT(infoHash)
 	EventEmitter.call(this);
 	
 	var dht = new bittorrentDHT({ concurrency: DHT_CONCURRENCY, k: DHT_K });
-	var abort, lookupDoneAt = 0, relookupStep = 0, gen = 0;
+	var abort, abortTimer, inFlight = false, lastDoneAt = 0, relookupStep = 0, gen = 0, pausedAt = 0;
+
+	function finished() { inFlight = false; lastDoneAt = Date.now() }
 
 	this.run = function() {
-		if (abort) {
-			if (!lookupDoneAt) return // lookup still in progress
+		if (pausedAt) {
+			if (Date.now() - pausedAt >= DHT_LADDER_RESET_AFTER) relookupStep = 0
+			pausedAt = 0
+		}
+		// run() again within the grace period after pause(): keep the lookup that is still going
+		if (abortTimer) { clearTimeout(abortTimer); abortTimer = null }
+		if (inFlight) return
+
+		// a re-lookup (also after a pause) waits for the ladder gap after the previous lookup finished or was aborted
+		if (lastDoneAt) {
 			var gap = DHT_RELOOKUP_LADDER[Math.min(relookupStep, DHT_RELOOKUP_LADDER.length - 1)]
-			if (Date.now() < lookupDoneAt + gap) return
+			if (Date.now() < lastDoneAt + gap) return
 			relookupStep++
-			abort = null
 		}
 
 		// Look up right away: with an empty routing table bittorrent-dht asks the bootstrap nodes directly,
 		// which gets the first peers in ~0.3 s; waiting 1.5 s for the bootstrap first only delayed them
 		self.numRequests++
 		var g = ++gen
-		lookupDoneAt = 0
-		abort = dht.lookup(infoHash, function() { if (g === gen) lookupDoneAt = Date.now() })
+		inFlight = true
+		abort = dht.lookup(infoHash, function() { if (g === gen && inFlight) finished() })
 	};
 
 	this.pause = function() {
-		if (abort) { setTimeout(abort, DHT_LET_IT_RUN); abort = null }
-		relookupStep = 0
+		if (!pausedAt) pausedAt = Date.now()
+		if (inFlight && !abortTimer) {
+			var g = gen
+			abortTimer = setTimeout(function() {
+				abortTimer = null
+				if (g !== gen || !inFlight) return
+				abort()
+				finished()
+			}, DHT_LET_IT_RUN)
+		}
 	};
 
 	this.close = function(cb) {
+		if (abortTimer) { clearTimeout(abortTimer); abortTimer = null }
 		dht.destroy(cb);
 	}
 

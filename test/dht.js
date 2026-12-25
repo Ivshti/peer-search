@@ -88,7 +88,7 @@ var tests = [
         assert.strictEqual(f.instances[0].lookups.length, 1)
         d.close()
     }],
-    ['pause aborts the lookup after a grace period; run after pause looks up again right away', function() {
+    ['pause aborts the lookup after a grace period; run after a short pause waits for the ladder gap', function() {
         var f = createFixture()
         var d = new f.DHT(IH, {})
         var dht = f.instances[0]
@@ -97,10 +97,48 @@ var tests = [
         assert.strictEqual(dht.lookups[0].aborted, false)
         f.tick(1500)
         assert.strictEqual(dht.lookups[0].aborted, true)
-        d.run(); f.tick(1500)
-        assert.strictEqual(dht.lookups.length, 2)
+        d.run()
+        assert.strictEqual(dht.lookups.length, 1) // aborted 0 s ago: no new lookup yet
+        f.tick(59 * 1000); d.run()
+        assert.strictEqual(dht.lookups.length, 1)
+        f.tick(1000); d.run()
+        assert.strictEqual(dht.lookups.length, 2) // 60 s after the abort
         d.close()
         assert.strictEqual(dht.destroyed, true)
+    }],
+    ['run within the grace period keeps the running lookup', function() {
+        var f = createFixture()
+        var d = new f.DHT(IH, {})
+        var dht = f.instances[0]
+        d.run(); f.tick(1000)
+        d.pause(); f.tick(500)
+        d.run(); f.tick(5000)
+        assert.strictEqual(dht.lookups.length, 1)
+        assert.strictEqual(dht.lookups[0].aborted, false)
+        d.close()
+    }],
+    ['pause/run flapping does not multiply lookups', function() {
+        var f = createFixture()
+        var d = new f.DHT(IH, {})
+        var dht = f.instances[0]
+        d.run()
+        for (var s = 0; s < 600; s += 5) { f.tick(2500); d.pause(); f.tick(2500); d.run() }
+        // 10 min of flapping every 5 s: lookups follow the 1/2/4 min ladder, not the flaps
+        assert.ok(dht.lookups.length <= 4, 'expected <= 4 lookups, got ' + dht.lookups.length)
+        d.close()
+    }],
+    ['a pause of 5 min or more restarts the ladder and looks up right away on run', function() {
+        var f = createFixture()
+        var d = new f.DHT(IH, {})
+        var dht = f.instances[0]
+        function finish() { dht.lookups.forEach(function(l) { if (!l.done) { l.done = true; l.cb(null, 0) } }) }
+        d.run()
+        starve(f, d, 1800, finish) // ladder well advanced (gap now 8-15 min)
+        var n = dht.lookups.length
+        d.pause(); f.tick(5 * 60 * 1000)
+        d.run()
+        assert.strictEqual(dht.lookups.length, n + 1)
+        d.close()
     }]
 ]
 
