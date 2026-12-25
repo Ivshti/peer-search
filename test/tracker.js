@@ -113,7 +113,7 @@ var tests = [
         f.clients[0].emitSuccess(1800, ['192.0.2.1:6881'])
         assert.strictEqual(f.clients[0].internalIntervals.length, 0)
 
-        for (var i = 0; i < 59; i++) { f.tick(30 * 1000); t.run() }
+        for (var i = 0; i < 59; i++) f.tick(30 * 1000) // not starving: no run() calls
         assert.strictEqual(t.numRequests, 1)
 
         f.tick(30 * 1000) // t=1800s -> update
@@ -125,6 +125,28 @@ var tests = [
         assert.strictEqual(t.numRequests, 2)
         t.run() // resumed after interval elapsed -> announces immediately
         assert.strictEqual(t.numRequests, 3)
+        t.close()
+    }],
+    ['starvation ladder: early re-announces at 1, 2, 4, 8, 16 min gaps, then interval only', function() {
+        var f = createFixture({ onAnnounce: function(c) { c.emitSuccess(1800, []) } })
+        var t = new f.Tracker('https://tracker.example/announce', {}, Buffer.alloc(20, 6))
+        var at = []
+        t.run(); at.push(0)
+        for (var s = 30; s <= 7200; s += 30) {
+            var before = t.numRequests
+            f.tick(30 * 1000); t.run()
+            if (t.numRequests !== before) at.push(s)
+        }
+        assert.deepStrictEqual(at, [0, 60, 180, 420, 900, 1860, 3660, 5460, 7260].filter(function(x) { return x <= 7200 }))
+
+        // pause/run flapping must not restart the ladder; a pause of >= 5 min does
+        f.tick(90 * 1000) // regular interval announce at 7260s
+        t.pause(); t.run(); t.pause(); t.run()
+        var n = t.numRequests
+        f.tick(60 * 1000); t.run()
+        assert.strictEqual(t.numRequests, n)
+        t.pause(); f.tick(5 * 60 * 1000); t.run()
+        assert.strictEqual(t.numRequests, n + 1)
         t.close()
     }],
     ['backs off exponentially on failures and resets on update', function() {
@@ -142,8 +164,21 @@ var tests = [
         // Warning message followed synchronously by update honors update interval
         f.clients[0].emit('warning', new Error('tracker warning'))
         f.clients[0].emitSuccess(300, [])
-        f.tick(299 * 1000); t.run(); assert.strictEqual(t.numRequests, 3)
+        f.tick(299 * 1000); assert.strictEqual(t.numRequests, 3)
         f.tick(1000); assert.strictEqual(t.numRequests, 4)
+        t.close()
+    }],
+    ['treats an announce that never completes as a failure and retries', function() {
+        var f = createFixture()
+        var t = new f.Tracker('https://tracker.example/announce', {}, Buffer.alloc(20, 5))
+        t.run()
+        for (var i = 0; i < 3; i++) { f.tick(15 * 1000); t.run() }
+        assert.strictEqual(t.numRequests, 1) // still in flight at 45s
+        f.tick(15 * 1000) // 60s: announce timeout -> 30s backoff
+        f.tick(29 * 1000); t.run(); assert.strictEqual(t.numRequests, 1)
+        f.tick(1000); assert.strictEqual(t.numRequests, 2)
+        f.clients[0].emitSuccess(1800, [])
+        f.tick(60 * 1000); assert.strictEqual(t.numRequests, 2) // late timer must not fire after success
         t.close()
     }],
     ['deduplicates concurrent dns lookups and skips announce if paused during dns', function() {
@@ -172,13 +207,57 @@ var tests = [
             f.tick(1000); swarm.queued = 10; swarm.emit('wire-disconnect')
         }
         f.tick(3600 * 1000 - 60 * 1000)
-        assert.deepStrictEqual(f.clients[0].calls, ['start', 'update', 'update'])
+        // starving for an hour: start + ladder re-announces at ~1, 3, 7, 15, 31 min; next is the 30-min interval
+        assert.deepStrictEqual(f.clients[0].calls, ['start', 'update', 'update', 'update', 'update', 'update'])
 
         // Must not unpause when swarm.paused is true
         swarm.paused = true; swarm.emit('pause')
         assert.strictEqual(ps.isRunning(), false)
         swarm.queued = 0; swarm.emit('wire-disconnect')
         assert.strictEqual(ps.isRunning(), false)
+        swarm.emit('close')
+    }],
+    ['forwards peerId/port from PeerSearch options and keeps the old defaults otherwise', function() {
+        var f = createFixture()
+        var swarm = new EventEmitter()
+        swarm.infoHash = Buffer.alloc(20, 7)
+        swarm.queued = 0; swarm.paused = false; swarm.add = function() {}
+        var src = ['tracker:https://t.example/announce']
+
+        new f.PeerSearch(src, swarm, { min: 40, max: 150, peerId: '-qB4650-abcdefghijkl', port: 51413 })
+        assert.strictEqual(f.clients[0].peerId.toString(), '-qB4650-abcdefghijkl')
+        assert.strictEqual(f.clients[0].port, 51413)
+
+        new f.PeerSearch(src, swarm, { min: 40, max: 150, peerId: 'ab'.repeat(20), port: 6882 })
+        assert.strictEqual(f.clients[1].peerId.toString('hex'), 'ab'.repeat(20))
+        assert.strictEqual(f.clients[1].port, 6882)
+
+        new f.PeerSearch(src, swarm, { min: 40, max: 150 })
+        assert.strictEqual(f.clients[2].peerId.toString(), '01234567890123456789')
+        assert.strictEqual(f.clients[2].port, 6881)
+
+        // invalid values fall back to the defaults
+        new f.PeerSearch(src, swarm, { min: 40, max: 150, peerId: 'too-short', port: 70000 })
+        assert.strictEqual(f.clients[3].peerId.toString(), '01234567890123456789')
+        assert.strictEqual(f.clients[3].port, 6881)
+        swarm.emit('close')
+    }],
+    ['announces once per udp endpoint when several tracker hostnames resolve to it', function() {
+        var f = createFixture() // every hostname resolves to 203.0.113.10
+        var swarm = new EventEmitter()
+        swarm.infoHash = Buffer.alloc(20, 8)
+        swarm.queued = 0; swarm.paused = false; swarm.add = function() {}
+        var ps = new f.PeerSearch([
+            'tracker:udp://a.example:6969/announce', 'tracker:udp://b.example:6969/announce',
+            'tracker:udp://c.example:1337/announce', 'tracker:https://a.example/announce'
+        ], swarm, { min: 40, max: 150 })
+        assert.deepStrictEqual(f.clients.map(function(c) { return c.torrent.announce[0] }), [
+            'udp://203.0.113.10:6969/announce', 'udp://203.0.113.10:1337/announce', 'https://a.example/announce'
+        ])
+        assert.deepStrictEqual(ps.stats().map(function(s) { return s.numRequests || 0 }), [1, 0, 1, 1])
+        // another PeerSearch (another torrent) announces to the endpoint too
+        new f.PeerSearch(['tracker:udp://b.example:6969/announce'], swarm, { min: 40, max: 150 })
+        assert.strictEqual(f.clients.length, 4)
         swarm.emit('close')
     }],
     ['real HTTP + UDP trackers throttle repeated run() and pause/run calls', function(done) {

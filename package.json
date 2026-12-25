@@ -3,7 +3,7 @@
   "version": "0.8.4",
   "description": "Find bittorrent peers intelligently",
   "scripts": {
-    "test": "node test/tracker.js"
+    "test": "node test/tracker.js && node test/dht.js"
   },
   "dependencies": {
     "bittorrent-dht": "7.8.x",

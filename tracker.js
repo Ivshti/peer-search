@@ -9,8 +9,36 @@ var MIN_INTERVAL = 60 * 1000
 var MAX_INTERVAL = 24 * 60 * 60 * 1000
 var BACKOFF_BASE = 30 * 1000
 var BACKOFF_MAX = 30 * 60 * 1000
+// bittorrent-tracker's HTTP client sets no request timeout; don't let a hung announce block us forever
+var ANNOUNCE_TIMEOUT = 60 * 1000
+// While the swarm keeps asking for peers (run() is called while not paused), allow a few early re-announces
+// on top of the tracker's interval: 1, 2, 4, 8, 16 min after the previous announce (never sooner than the
+// tracker's "min interval", when it sends one), then only the regular interval. The ladder restarts only
+// after the swarm was satisfied (paused) for STARVE_RESET_AFTER, so pause/run flapping can't turn it into a storm.
+var STARVE_LADDER = [60, 120, 240, 480, 960].map(function(s) { return s * 1000 })
+var STARVE_RESET_AFTER = 5 * 60 * 1000
+
+// Used when the caller passes no peerId/port (unchanged from earlier versions)
+var DEFAULT_PEER_ID = Buffer.from('01234567890123456789')
+var DEFAULT_PORT = 6881
 
 var hosts = {}
+
+// peerId: a 20-byte Buffer, a 20-character string (e.g. torrent-stream's "-XX0000-" + 12 chars) or 40 hex chars
+function toPeerId(id)
+{
+    if (Buffer.isBuffer(id)) return id.length === 20 ? id : null
+    if (typeof id !== 'string') return null
+    if (/^[0-9a-fA-F]{40}$/.test(id)) return Buffer.from(id, 'hex')
+    var buf = Buffer.from(id, 'utf8')
+    return buf.length === 20 ? buf : null
+}
+
+function toPort(port)
+{
+    port = Number(port)
+    return port > 0 && port < 65536 && Math.floor(port) === port ? port : null
+}
 
 function clampInterval(ms)
 {
@@ -40,16 +68,34 @@ function Tracker(url, opts, infoHash)
     var self = this;
     EventEmitter.call(this);
     
-    // TODO
-    var peerId = new Buffer('01234567890123456789')
-    var port = 6881
-    var client, closed, paused, resolving, inFlight, hasSucceeded, timer
+    opts = opts || {}
+    var peerId = toPeerId(opts.peerId) || DEFAULT_PEER_ID
+    var port = toPort(opts.port) || DEFAULT_PORT
+    var endpoints = opts.endpoints // shared by the trackers of one PeerSearch: resolved udp endpoint -> Tracker
+    var client, closed, paused, resolving, inFlight, inFlightTimer, hasSucceeded, timer
     var failures = 0
     var intervalMs = DEFAULT_INTERVAL
     var nextAnnounceAt = 0
+    var lastAnnounceAt = 0
+    var minIntervalMs = 0
+    var starveStep = 0
+    var pausedAt = 0
+
+    // earliest time an early (starvation) re-announce is allowed, or Infinity
+    function earlyAllowedAt() {
+        if (!hasSucceeded || failures || starveStep >= STARVE_LADDER.length) return Infinity
+        var gap = Math.max(STARVE_LADDER[starveStep], minIntervalMs)
+        if (gap >= intervalMs) return Infinity
+        return lastAnnounceAt + gap
+    }
 
     function clearTimer() {
         if (timer) { clearTimeout(timer); timer = null }
+    }
+
+    function clearInFlight() {
+        inFlight = false
+        if (inFlightTimer) { clearTimeout(inFlightTimer); inFlightTimer = null }
     }
 
     function scheduleNext() {
@@ -68,21 +114,19 @@ function Tracker(url, opts, infoHash)
         scheduleNext()
     }
 
-    function onUpdate(data) {
+    function onUpdate() {
         if (closed) return
-        inFlight = false
+        clearInFlight()
         hasSucceeded = true
         failures = 0
-        if (data && typeof data.interval === 'number' && data.interval > 0) {
-            intervalMs = clampInterval(data.interval * 1000)
-        }
+        // intervalMs was already set through the tracker's setInterval() hook below
         nextAnnounceAt = Date.now() + intervalMs
         scheduleNext()
     }
 
     function onWarning() {
         if (closed || !inFlight) return
-        inFlight = false
+        clearInFlight()
         onBackoff()
     }
 
@@ -99,6 +143,18 @@ function Tracker(url, opts, infoHash)
             if (closed || paused) return
             if (!announce) return onBackoff()
 
+            // Several tracker hostnames often point at one UDP endpoint; announcing to each of them
+            // is the same request repeated (and gets the client IP rate-limited), so only the first one stays
+            var endpoint = !client && endpoints && /^udp:\/\/([^\/]+)/.exec(announce)
+            if (endpoint) {
+                var owner = endpoints[endpoint[1]]
+                if (owner && owner !== self) {
+                    self.duplicateOf = owner.url
+                    return self.close()
+                }
+                endpoints[endpoint[1]] = self
+            }
+
             if (!client) {
                 client = new trackerCli(peerId, port, { infoHash: infoHash, announce: [announce] })
                 if (Array.isArray(client._trackers)) {
@@ -114,6 +170,15 @@ function Tracker(url, opts, infoHash)
                         t.setInterval = function(ms) {
                             if (ms != null && ms > 0) intervalMs = clampInterval(ms)
                         }
+                        // HTTP trackers may send "min interval"; bittorrent-tracker doesn't expose it
+                        if (typeof t._onAnnounceResponse === 'function') {
+                            var origOnAnnounce = t._onAnnounceResponse
+                            t._onAnnounceResponse = function(data) {
+                                var mi = data && data['min interval']
+                                if (typeof mi === 'number' && mi > 0) minIntervalMs = clampInterval(mi * 1000)
+                                return origOnAnnounce.apply(this, arguments)
+                            }
+                        }
                     })
                 }
                 client.on('peer', function(addr) { if (!closed) self.emit('peer', addr) })
@@ -123,7 +188,10 @@ function Tracker(url, opts, infoHash)
             }
 
             inFlight = true
+            inFlightTimer = setTimeout(function() { inFlightTimer = null; onWarning() }, ANNOUNCE_TIMEOUT)
+            if (inFlightTimer.unref) inFlightTimer.unref()
             self.numRequests = (self.numRequests || 0) + 1
+            lastAnnounceAt = Date.now()
             if (!hasSucceeded) client.start()
             else client.update()
         })
@@ -131,11 +199,19 @@ function Tracker(url, opts, infoHash)
 
     this.run = function() {
         if (closed) return
+        if (paused && pausedAt && Date.now() - pausedAt >= STARVE_RESET_AFTER) starveStep = 0
         paused = false
+        // the swarm still wants peers: re-announce early if the starvation schedule allows it
+        if (!inFlight && !resolving && Date.now() < nextAnnounceAt && Date.now() >= earlyAllowedAt()) {
+            starveStep++
+            nextAnnounceAt = Date.now()
+            clearTimer()
+        }
         maybeAnnounce()
     };
 
     this.pause = function() {
+        if (!paused) pausedAt = Date.now()
         paused = true
         clearTimer()
     };
@@ -143,7 +219,7 @@ function Tracker(url, opts, infoHash)
     this.close = function() {
         closed = true
         paused = true
-        inFlight = false
+        clearInFlight()
         clearTimer()
         if (client) client.destroy()
     };

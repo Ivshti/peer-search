@@ -11,10 +11,13 @@ module.exports = function peerSearch(sources, swarm, options)
 	// expose options
 	self.options = options;
 
+	// peer id and port announced to trackers; trackers fall back to the old fixed values when these are not set
+	var trackerOpts = { peerId: options && options.peerId, port: options && options.port, endpoints: { } };
+
 	var sources = sources.map(function setupSource(src) {
 		if (typeof(src) !== "string") return;
 		if (src.match("^dht:")) return new DHT(src.split(":")[1], options);
-		if (src.match("^tracker:")) return new Tracker(src.slice("tracker:".length), { }, swarm.infoHash);
+		if (src.match("^tracker:")) return new Tracker(src.slice("tracker:".length), trackerOpts, swarm.infoHash);
 	})
 	.map(function(x, i) { if (x) x.url = sources[i]; return x }) // Attach url to each one
 	.filter(function(x) { return x });
