@@ -198,7 +198,7 @@ var tests = [
         var f = createFixture({ onAnnounce: function(c) { c.emitSuccess(1800, ['192.0.2.5:6881']) } })
         var swarm = new EventEmitter()
         swarm.infoHash = Buffer.alloc(20, 4)
-        swarm.queued = 0; swarm.paused = false; swarm.add = function() {}
+        swarm.queued = 0; swarm.paused = false; swarm.wires = []; swarm.add = function() {}
 
         var ps = new f.PeerSearch(['dht:' + swarm.infoHash.toString('hex'), 'tracker:https://t.example/announce'], swarm, { min: 40, max: 200 })
 
@@ -221,7 +221,7 @@ var tests = [
         var f = createFixture()
         var swarm = new EventEmitter()
         swarm.infoHash = Buffer.alloc(20, 7)
-        swarm.queued = 0; swarm.paused = false; swarm.add = function() {}
+        swarm.queued = 0; swarm.paused = false; swarm.wires = []; swarm.add = function() {}
         var src = ['tracker:https://t.example/announce']
 
         new f.PeerSearch(src, swarm, { min: 40, max: 150, peerId: '-qB4650-abcdefghijkl', port: 51413 })
@@ -246,7 +246,7 @@ var tests = [
         var f = createFixture() // every hostname resolves to 203.0.113.10
         var swarm = new EventEmitter()
         swarm.infoHash = Buffer.alloc(20, 8)
-        swarm.queued = 0; swarm.paused = false; swarm.add = function() {}
+        swarm.queued = 0; swarm.paused = false; swarm.wires = []; swarm.add = function() {}
         var ps = new f.PeerSearch([
             'tracker:udp://a.example:6969/announce', 'tracker:udp://b.example:6969/announce',
             'tracker:udp://c.example:1337/announce', 'tracker:https://a.example/announce'

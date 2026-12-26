@@ -68,7 +68,7 @@ var tests = [
         var d = new f.DHT(IH, {})
         var dht = f.instances[0]
         function finish() {
-            dht.lookups.forEach(function(l) { if (!l.done) { l.done = true; l.cb(null, 0) } })
+            dht.lookups.forEach(function(l) { if (!l.done) { l.done = true; l.cb(null, 50) } })
         }
         d.run()
         assert.strictEqual(dht.lookups.length, 1) // no start delay
@@ -127,11 +127,31 @@ var tests = [
         assert.ok(dht.lookups.length <= 4, 'expected <= 4 lookups, got ' + dht.lookups.length)
         d.close()
     }],
+    ['a lookup that nobody answered is repeated after a minute, and restart() makes the next one immediate', function() {
+        var f = createFixture()
+        var d = new f.DHT(IH, {})
+        var dht = f.instances[0]
+        f.tick(1000)
+        d.run()
+        for (var i = 1; i <= 4; i++) { // offline
+            dht.lookups[i - 1].cb(null, 0)
+            f.tick(59 * 1000); d.run()
+            assert.strictEqual(dht.lookups.length, i)
+            f.tick(1000); d.run()
+            assert.strictEqual(dht.lookups.length, i + 1)
+        }
+        dht.lookups[4].cb(null, 50)
+        f.tick(1000); d.run()
+        assert.strictEqual(dht.lookups.length, 5)
+        d.restart(); d.run()
+        assert.strictEqual(dht.lookups.length, 6)
+        d.close()
+    }],
     ['a pause of 5 min or more restarts the ladder and looks up right away on run', function() {
         var f = createFixture()
         var d = new f.DHT(IH, {})
         var dht = f.instances[0]
-        function finish() { dht.lookups.forEach(function(l) { if (!l.done) { l.done = true; l.cb(null, 0) } }) }
+        function finish() { dht.lookups.forEach(function(l) { if (!l.done) { l.done = true; l.cb(null, 50) } }) }
         d.run()
         starve(f, d, 1800, finish) // ladder well advanced (gap now 8-15 min)
         var n = dht.lookups.length

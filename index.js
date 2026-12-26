@@ -67,12 +67,26 @@ module.exports = function peerSearch(sources, swarm, options)
 		if (options.hasOwnProperty("min") && (len < options.min) && !running) return self.run();
 		if (options.hasOwnProperty("max") && (len > options.max) && running) return self.pause();
 	};
+	// Did the swarm lose everything it had, e.g. because the computer slept or the network was away? Then don't wait for the regular
+	// intervals, which can be half an hour by now. Only once per loss, so a torrent without peers doesn't cause extra requests
+	var hadWires = false;
+	var restartIfLost = function() {
+		if (!hadWires || swarm.paused || swarm.wires.length || swarm.queued) return;
+		hadWires = false;
+		sources.forEach(function(x) { x.restart() });
+	};
+	swarm.on("wire", function() { hadWires = true });
 	swarm.on("wire", update);
 	swarm.on("wire-disconnect", update);
 	swarm.on("resume", update);
 	swarm.on("pause", update);
-	// Call self.run() (if running) every 30s to re-try/boost some sources
-	var runIntvl = setInterval(function() { if (running) self.run() }, 30*1000);
+	// Call self.run() (if running) every 30s to re-try/boost some sources. If not running, check whether we should be: peers that fail
+	// to connect emit none of the events above, so the queue can run empty without anyone noticing
+	var runIntvl = setInterval(function() {
+		restartIfLost();
+		if (running) self.run();
+		else update();
+	}, 30*1000);
 	
 	// if needed we can use swarm._destroyed ?
 	swarm.on("close", function() {

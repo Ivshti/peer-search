@@ -48,8 +48,15 @@ function DHT(infoHash)
 		self.numRequests++
 		var g = ++gen
 		inFlight = true
-		abort = dht.lookup(infoHash, function() { if (g === gen && inFlight) finished() })
+		abort = dht.lookup(infoHash, function(err, nodes) {
+			if (g !== gen || !inFlight) return
+			finished()
+			if (err || nodes === 0) relookupStep = 0 // nobody answered, so we were probably offline: try again in a minute
+		})
 	};
+
+	// forget how long ago we started, the next run() looks up right away
+	this.restart = function() { relookupStep = 0; lastDoneAt = 0 };
 
 	this.pause = function() {
 		if (!pausedAt) pausedAt = Date.now()

@@ -210,6 +210,15 @@ function Tracker(url, opts, infoHash)
         maybeAnnounce()
     };
 
+    // start over with the early re-announces, and don't sit out a backoff
+    this.restart = function() {
+        starveStep = 0
+        if (!failures) return
+        failures = 0
+        nextAnnounceAt = 0
+        clearTimer()
+    };
+
     this.pause = function() {
         if (!paused) pausedAt = Date.now()
         paused = true
