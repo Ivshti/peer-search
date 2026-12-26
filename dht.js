@@ -23,7 +23,7 @@ function DHT(infoHash)
 	EventEmitter.call(this);
 	
 	var dht = new bittorrentDHT({ concurrency: DHT_CONCURRENCY, k: DHT_K });
-	var abort, abortTimer, inFlight = false, lastDoneAt = 0, relookupStep = 0, gen = 0, pausedAt = 0;
+	var abort, abortTimer, inFlight = false, offline = false, lastDoneAt = 0, relookupStep = 0, gen = 0, pausedAt = 0;
 
 	function finished() { inFlight = false; lastDoneAt = Date.now() }
 
@@ -51,7 +51,11 @@ function DHT(infoHash)
 		abort = dht.lookup(infoHash, function(err, nodes) {
 			if (g !== gen || !inFlight) return
 			finished()
-			if (err || nodes === 0) relookupStep = 0 // nobody answered, so we were probably offline: try again in a minute
+			// nobody answered, so we are probably offline: try again in a minute, and tell the others when it works again
+			var wasOffline = offline
+			offline = !!err || nodes === 0
+			if (offline) relookupStep = 0
+			else if (wasOffline) self.emit('online')
 		})
 	};
 

@@ -140,7 +140,10 @@ var tests = [
             f.tick(1000); d.run()
             assert.strictEqual(dht.lookups.length, i + 1)
         }
+        var online = 0
+        d.on('online', function() { online++ })
         dht.lookups[4].cb(null, 50)
+        assert.strictEqual(online, 1)
         f.tick(1000); d.run()
         assert.strictEqual(dht.lookups.length, 5)
         d.restart(); d.run()

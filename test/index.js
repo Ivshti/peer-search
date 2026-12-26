@@ -6,8 +6,8 @@ var path = require('path')
 var vm = require('vm')
 
 function setup() {
-    var tick, source
-    function Source() { EventEmitter.call(this); source = this; this.runs = 0; this.restarts = 0 }
+    var tick, sources = []
+    function Source() { EventEmitter.call(this); sources.push(this); this.runs = 0; this.restarts = 0 }
     Source.prototype = Object.create(EventEmitter.prototype)
     Source.prototype.run = function() { this.runs++ }
     Source.prototype.restart = function() { this.restarts++ }
@@ -20,8 +20,8 @@ function setup() {
     })
     var swarm = new EventEmitter()
     swarm.queued = 0; swarm.paused = false; swarm.wires = []
-    var search = new mod.exports(['dht:x'], swarm, { min: 40, max: 150 })
-    return { swarm: swarm, search: search, source: source, tick: function() { tick() } }
+    var search = new mod.exports(['dht:x', 'tracker:y'], swarm, { min: 40, max: 150 })
+    return { swarm: swarm, search: search, source: sources[0], tracker: sources[1], tick: function() { tick() } }
 }
 
 function test(name, fn) { fn(setup()); console.log('ok - ' + name) }
@@ -52,4 +52,15 @@ test('restarts the intervals once after losing everything', function(t) {
     assert.equal(t.source.restarts, 1)
     t.swarm.wires = [1]; t.swarm.emit('wire'); t.swarm.wires = []; t.tick()
     assert.equal(t.source.restarts, 2)
+})
+
+test('trackers start over when the DHT answers again, unless there are peers', function(t) {
+    var runs = t.tracker.runs
+    t.source.emit('online')
+    assert.equal(t.tracker.restarts, 1)
+    assert.equal(t.tracker.runs, runs + 1)
+    assert.equal(t.source.restarts, 0)
+    t.swarm.wires = [1]
+    t.source.emit('online')
+    assert.equal(t.tracker.restarts, 1)
 })

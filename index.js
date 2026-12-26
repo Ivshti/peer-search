@@ -76,6 +76,13 @@ module.exports = function peerSearch(sources, swarm, options)
 		sources.forEach(function(x) { x.restart() });
 	};
 	swarm.on("wire", function() { hadWires = true });
+	// That may have happened while still offline, and left the trackers in a long backoff
+	sources.forEach(function(x) {
+		x.on("online", function() {
+			if (!running || swarm.wires.length) return;
+			sources.forEach(function(y) { if (y !== x) { y.restart(); y.run() } });
+		});
+	});
 	swarm.on("wire", update);
 	swarm.on("wire-disconnect", update);
 	swarm.on("resume", update);
