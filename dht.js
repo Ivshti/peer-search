@@ -1,5 +1,6 @@
 var bittorrentDHT = require('bittorrent-dht')
 var EventEmitter = require('events').EventEmitter
+var dns = require('dns')
 
 var DHT_LET_IT_RUN= 1500; // let it run 1500ms after pause; that allows us to 'stock up' on peers, for only one sec
 // Lookups keep the 64 nodes closest to the info hash (bittorrent-dht's default k is 20; k also sizes the routing
@@ -23,6 +24,21 @@ function DHT(infoHash)
 	EventEmitter.call(this);
 	
 	var dht = new bittorrentDHT({ concurrency: DHT_CONCURRENCY, k: DHT_K });
+	// Ignore a query from the network that bittorrent-dht cannot handle
+	var onquery = dht._onquery
+	dht._onquery = function(query, peer) {
+		try { onquery.call(dht, query, peer) } catch (err) {}
+	}
+	dht.on('error', function(err) { console.error('dht: ' + (err && err.message)) })
+	// The socket is IPv4 only, but Node 17+ returns the IPv6 address of the bootstrap nodes first if the system does
+	var socket = dht._rpc && dht._rpc.socket
+	if (socket) socket._resolveAndQuery = function(peer, query, cb) {
+		dns.lookup(peer.host, { family: 4 }, function(err, ip) {
+			if (err) return cb(err)
+			if (socket.destroyed) return cb(new Error('k-rpc-socket is destroyed'))
+			socket.query({ host: ip, port: peer.port }, query, cb)
+		})
+	}
 	var abort, abortTimer, inFlight = false, offline = false, lastDoneAt = 0, relookupStep = 0, gen = 0, pausedAt = 0;
 
 	function finished() { inFlight = false; lastDoneAt = Date.now() }
